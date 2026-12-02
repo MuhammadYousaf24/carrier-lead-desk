@@ -1,4 +1,4 @@
- "use client";
+"use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
@@ -78,6 +78,7 @@ export default function CrmDashboard({ me }: { me: Rep }) {
   const [searchRequest, setSearchRequest] = useState<SearchRequest | null>(null);
   const [searchForm, setSearchForm] = useState({ states: ["TX"], quantity: 100, mcMin: "", mcMax: "", ageMin: "", ageMax: "90", fleet: "25" });
   const [note, setNote] = useState("");
+  const [quo, setQuo] = useState({ key: "", connectedAt: "", replace: false });
   const [teamForm, setTeamForm] = useState({ email: "", name: "", role: "rep" });
 
   const setFilter = (key: keyof typeof filters, value: string) => {
@@ -394,12 +395,33 @@ export default function CrmDashboard({ me }: { me: Rep }) {
 
   useEffect(() => {
     if (tab !== "settings" || !isAdmin) return;
-    supabase.from("app_settings").select("key,value").in("key", ["company_name", "postal_address"]).then(({ data }) => {
+    supabase.from("app_settings").select("key,value").in("key", ["company_name", "postal_address", "quo_connected_at"]).then(({ data }) => {
       const next = { company_name: "", postal_address: "" };
       (data || []).forEach((r: any) => { if (r.key in next) (next as any)[r.key] = r.value || ""; });
       setCfg(next);
+      setQuo(q => ({ ...q, connectedAt: ((data || []) as any[]).find(r => r.key === "quo_connected_at")?.value || "" }));
     });
   }, [tab, isAdmin]);
+
+  async function connectQuo(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true); setNotice("");
+    try {
+      const { data, error } = await supabase.functions.invoke("quo-connect", { body: { api_key: quo.key.trim(), replace: quo.replace } });
+      if (error) {
+        let msg = "Could not connect Quo.";
+        try { const j = await (error as any).context?.json?.(); if (j?.error) msg = j.error; } catch { /* ignore */ }
+        throw new Error(msg);
+      }
+      if (!data?.success) throw new Error(data?.error || "Could not connect Quo.");
+      setQuo({ key: "", connectedAt: new Date().toISOString(), replace: false });
+      setNotice("Quo is connected. Make a test call to confirm it appears under Calls.");
+    } catch (error) {
+      setNotice(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function saveSettings(event: React.FormEvent) {
     event.preventDefault();
@@ -516,7 +538,12 @@ export default function CrmDashboard({ me }: { me: Rep }) {
             <div className="panel-heading"><div><h2>Phone integration</h2><p>Paste this address into the Quo webhook settings.</p></div></div>
             <div className="settings-body">
               <div className="form-field"><label>Webhook address</label><input readOnly value={`${process.env.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/quo-webhook`} onFocus={e => e.currentTarget.select()} /></div>
-              <p className="muted">Signing secret is stored as a server secret named QUO_SIGNING_SECRET. It is never shown in the app.</p>
+              <p className="muted">Easiest: paste your Quo API key below and this app registers the webhook for you. The key is used once and never stored.</p>
+              <form onSubmit={connectQuo}>
+                <div className="form-field"><label>Quo API key {quo.connectedAt && <span className="tag success">Connected</span>}</label><input type="password" autoComplete="off" value={quo.key} onChange={e => setQuo(q => ({ ...q, key: e.target.value }))} placeholder="Quo, Settings, API" required /></div>
+                {quo.connectedAt && <label className="muted" style={{ display: "block", margin: "6px 0" }}><input type="checkbox" checked={quo.replace} onChange={e => setQuo(q => ({ ...q, replace: e.target.checked }))} /> Reconnect (replace the existing connection)</label>}
+                <button className="button primary" disabled={busy || (!!quo.connectedAt && !quo.replace)}>{busy ? "Connecting..." : "Connect Quo"}</button>
+              </form>
             </div>
           </div>
           <div className="panel settings-card">
