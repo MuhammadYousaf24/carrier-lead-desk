@@ -491,6 +491,22 @@ export default function CrmDashboard({ me }: { me: Rep }) {
     }
   }
 
+  async function changeRole(rep: Rep, role: string) {
+    if (rep.id === me.id || role === rep.role) return;
+    if (!window.confirm(`Change ${rep.full_name} to ${role === "admin" ? "Administrator" : "Sales rep"}?`)) return;
+    setBusy(true);
+    try {
+      const { error } = await supabase.rpc("set_team_role", { p_rep_id: rep.id, p_role: role });
+      if (error) throw error;
+      setNotice(`${rep.full_name} is now ${role === "admin" ? "an administrator" : "a sales rep"}.`);
+      await loadTeam();
+    } catch (error) {
+      setNotice(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function removeRep(rep: Rep) {
     if (rep.id === me.id) return;
     if (!window.confirm(`Remove ${rep.full_name} (${rep.email}) permanently? They will lose access and their leads become unassigned.`)) return;
@@ -711,7 +727,7 @@ export default function CrmDashboard({ me }: { me: Rep }) {
           </div>}
         </section>}
 
-        {tab === "team" && isAdmin && <section className="panel"><div className="panel-heading"><div><h2>Team access</h2><p>Enter their email and name. They receive an invitation email and get access once they accept.</p></div></div><form className="team-form" onSubmit={addRep}><input type="email" placeholder="Email address" value={teamForm.email} onChange={e => setTeamForm(x => ({ ...x, email: e.target.value }))} required /><input placeholder="Full name" value={teamForm.name} onChange={e => setTeamForm(x => ({ ...x, name: e.target.value }))} required /><select value={teamForm.role} onChange={e => setTeamForm(x => ({ ...x, role: e.target.value }))}><option value="rep">Rep</option><option value="admin">Admin</option></select><button className="button primary" disabled={busy}>Send invite</button></form><div className="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>{team.map(rep => <tr key={rep.id}><td>{rep.full_name}</td><td>{rep.email}</td><td>{rep.role}</td><td><span className={`tag ${rep.active ? "success" : "warning"}`}>{rep.active ? "Active" : "Deactivated"}</span></td><td>{rep.id !== me.id && <><button className="text-button" onClick={() => toggleRep(rep)}>{rep.active ? "Deactivate" : "Reactivate"}</button> <button className="text-button" style={{ color: "#c0392b" }} onClick={() => removeRep(rep)}>Remove</button></>}</td></tr>)}</tbody></table></div></section>}
+        {tab === "team" && isAdmin && <section className="panel"><div className="panel-heading"><div><h2>Team access</h2><p>Enter their email and name. They receive an invitation email and get access once they accept.</p></div></div><form className="team-form" onSubmit={addRep}><input type="email" placeholder="Email address" value={teamForm.email} onChange={e => setTeamForm(x => ({ ...x, email: e.target.value }))} required /><input placeholder="Full name" value={teamForm.name} onChange={e => setTeamForm(x => ({ ...x, name: e.target.value }))} required /><select value={teamForm.role} onChange={e => setTeamForm(x => ({ ...x, role: e.target.value }))}><option value="rep">Rep</option><option value="admin">Admin</option></select><button className="button primary" disabled={busy}>Send invite</button></form><div className="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>{team.map(rep => <tr key={rep.id}><td>{rep.full_name}</td><td>{rep.email}</td><td>{rep.id === me.id ? rep.role : <select value={rep.role} disabled={busy} onChange={e => changeRole(rep, e.target.value)}><option value="rep">Rep</option><option value="admin">Admin</option></select>}</td><td><span className={`tag ${rep.active ? "success" : "warning"}`}>{rep.active ? "Active" : "Deactivated"}</span></td><td>{rep.id !== me.id && <><button className="text-button" onClick={() => toggleRep(rep)}>{rep.active ? "Deactivate" : "Reactivate"}</button> <button className="text-button" style={{ color: "#c0392b" }} onClick={() => removeRep(rep)}>Remove</button></>}</td></tr>)}</tbody></table></div></section>}
 
         {selected && (tab === "leads" || tab === "follow") && <div className="drawer-backdrop" onClick={() => setSelected(null)}>
           <aside className="lead-drawer" onClick={e => e.stopPropagation()}>
