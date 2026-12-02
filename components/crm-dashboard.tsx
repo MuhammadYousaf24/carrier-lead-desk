@@ -78,6 +78,7 @@ export default function CrmDashboard({ me }: { me: Rep }) {
   const [searchRequest, setSearchRequest] = useState<SearchRequest | null>(null);
   const [searchForm, setSearchForm] = useState({ states: ["TX"], quantity: 100, mcMin: "", mcMax: "", ageMin: "", ageMax: "90", fleet: "25" });
   const [note, setNote] = useState("");
+  const [quality, setQuality] = useState<{ called: number; live: number; dead: number; no_answer: number } | null>(null);
   const [quo, setQuo] = useState({ key: "", connectedAt: "", replace: false });
   const [teamForm, setTeamForm] = useState({ email: "", name: "", role: "rep" });
 
@@ -236,6 +237,8 @@ export default function CrmDashboard({ me }: { me: Rep }) {
       const stages: Record<string, number> = {};
       STAGES.forEach((st, i) => { stages[st] = stageRows[i].count || 0; });
       setOverview({ total: total.count || 0, week: week.count || 0, due: due.count || 0, missed: missed.count || 0, stages });
+      const q = await supabase.rpc("lead_quality_stats");
+      if (!q.error && q.data) setQuality(q.data as any);
     })().catch(() => setOverview(null));
   }, [tab, me.id]);
 
@@ -461,6 +464,49 @@ export default function CrmDashboard({ me }: { me: Rep }) {
     }
   }
 
+  const OUTCOMES: { key: string; label: string; stage: string; follow?: number }[] = [
+    { key: "no_answer", label: "No answer", stage: "Contacted" },
+    { key: "wrong_number", label: "Wrong or dead number", stage: "Lost" },
+    { key: "reached_callback", label: "Reached, call back", stage: "Contacted", follow: 1 },
+    { key: "reached_interested", label: "Reached, interested", stage: "Opportunity" },
+    { key: "reached_not_interested", label: "Reached, not interested", stage: "Lost" }
+  ];
+
+  async function logOutcome(o: { key: string; label: string; stage: string; follow?: number }) {
+    if (!selected) return;
+    setBusy(true); setNotice("");
+    try {
+      await addActivity(selected.id, "outcome", o.key);
+      const patch: Record<string, unknown> = { stage: o.stage, last_contact_at: new Date().toISOString() };
+      if (o.follow) patch.follow_up_at = new Date(Date.now() + o.follow * 86400000).toISOString();
+      const { error } = await supabase.from("leads").update(patch).eq("id", selected.id);
+      if (error) throw error;
+      setNotice(`Saved: ${o.label}`);
+      await openLead({ ...selected, stage: o.stage } as Lead);
+      await loadLeads();
+    } catch (error) {
+      setNotice(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeRep(rep: Rep) {
+    if (rep.id === me.id) return;
+    if (!window.confirm(`Remove ${rep.full_name} (${rep.email}) permanently? They will lose access and their leads become unassigned.`)) return;
+    setBusy(true);
+    try {
+      const { error } = await supabase.rpc("remove_team_member", { p_rep_id: rep.id });
+      if (error) throw error;
+      setNotice(`${rep.full_name} was removed.`);
+      await loadTeam();
+    } catch (error) {
+      setNotice(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function toggleRep(rep: Rep) {
     if (rep.id === me.id) return;
     setBusy(true);
@@ -564,11 +610,18 @@ export default function CrmDashboard({ me }: { me: Rep }) {
         {tab === "home" && <section className="overview">
           <div className="hero-glass"><div><p className="eyebrow">WELCOME BACK</p><h2>{me.full_name.split(" ")[0]}, here is your desk today</h2><p className="muted">Verified carriers, follow-ups and calls in one place.</p></div>{isAdmin && <button className="button primary" onClick={() => setTab("find")}>Find new carriers</button>}</div>
           <div className="stats-row four">
-            <div className="stat-card"><span>Verified carriers</span><b>{overview ? overview.total.toLocaleString() : "…"}</b><small>In your database</small></div>
+            <div className="stat-card"><span>Carriers</span><b>{overview ? overview.total.toLocaleString() : "…"}</b><small>In your database</small></div>
             <div className="stat-card"><span>Added this week</span><b>{overview ? overview.week.toLocaleString() : "…"}</b><small>New qualified leads</small></div>
             <div className="stat-card"><span>Follow-ups due</span><b>{overview ? overview.due : "…"}</b><small>Assigned to you, today or overdue</small></div>
             <div className="stat-card"><span>Missed calls</span><b>{overview ? overview.missed : "…"}</b><small>Last 7 days</small></div>
           </div>
+          <div className="panel"><div className="panel-heading"><div><h2>Live-lead rate</h2><p>Of the leads your team has called, how many were real people</p></div></div>
+            <div className="settings-body">{quality && quality.called > 0 ? <div className="stats-row four">
+              <div className="stat-card"><span>Leads called</span><b>{quality.called}</b><small>With a result logged</small></div>
+              <div className="stat-card"><span>Reached a person</span><b>{Math.round(quality.live / quality.called * 100)}%</b><small>{quality.live} leads</small></div>
+              <div className="stat-card"><span>Dead or wrong number</span><b>{Math.round(quality.dead / quality.called * 100)}%</b><small>{quality.dead} leads</small></div>
+              <div className="stat-card"><span>No answer</span><b>{Math.round(quality.no_answer / quality.called * 100)}%</b><small>{quality.no_answer} leads</small></div>
+            </div> : <p className="muted">No results yet. Open a lead, make the call, then tap what happened under "Log call result". This card fills in as you go.</p>}</div></div>
           <div className="panel pipeline"><div className="panel-heading"><div><h2>Pipeline</h2><p>Carriers by stage</p></div></div>
             <div className="pipe-rows">{STAGES.map(st => { const n = overview?.stages[st] || 0; const max = Math.max(1, ...Object.values(overview?.stages || { x: 1 })); return <div key={st} className="pipe-row"><span>{st}</span><div className="pipe-bar"><i style={{ width: `${(n / max) * 100}%` }} /></div><b>{n}</b></div>; })}</div>
           </div>
@@ -658,14 +711,15 @@ export default function CrmDashboard({ me }: { me: Rep }) {
           </div>}
         </section>}
 
-        {tab === "team" && isAdmin && <section className="panel"><div className="panel-heading"><div><h2>Team access</h2><p>Enter their email and name. They receive an invitation email and get access once they accept.</p></div></div><form className="team-form" onSubmit={addRep}><input type="email" placeholder="Email address" value={teamForm.email} onChange={e => setTeamForm(x => ({ ...x, email: e.target.value }))} required /><input placeholder="Full name" value={teamForm.name} onChange={e => setTeamForm(x => ({ ...x, name: e.target.value }))} required /><select value={teamForm.role} onChange={e => setTeamForm(x => ({ ...x, role: e.target.value }))}><option value="rep">Rep</option><option value="admin">Admin</option></select><button className="button primary" disabled={busy}>Send invite</button></form><div className="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>{team.map(rep => <tr key={rep.id}><td>{rep.full_name}</td><td>{rep.email}</td><td>{rep.role}</td><td><span className={`tag ${rep.active ? "success" : "warning"}`}>{rep.active ? "Active" : "Deactivated"}</span></td><td>{rep.id !== me.id && <button className="text-button" onClick={() => toggleRep(rep)}>{rep.active ? "Deactivate" : "Reactivate"}</button>}</td></tr>)}</tbody></table></div></section>}
+        {tab === "team" && isAdmin && <section className="panel"><div className="panel-heading"><div><h2>Team access</h2><p>Enter their email and name. They receive an invitation email and get access once they accept.</p></div></div><form className="team-form" onSubmit={addRep}><input type="email" placeholder="Email address" value={teamForm.email} onChange={e => setTeamForm(x => ({ ...x, email: e.target.value }))} required /><input placeholder="Full name" value={teamForm.name} onChange={e => setTeamForm(x => ({ ...x, name: e.target.value }))} required /><select value={teamForm.role} onChange={e => setTeamForm(x => ({ ...x, role: e.target.value }))}><option value="rep">Rep</option><option value="admin">Admin</option></select><button className="button primary" disabled={busy}>Send invite</button></form><div className="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>{team.map(rep => <tr key={rep.id}><td>{rep.full_name}</td><td>{rep.email}</td><td>{rep.role}</td><td><span className={`tag ${rep.active ? "success" : "warning"}`}>{rep.active ? "Active" : "Deactivated"}</span></td><td>{rep.id !== me.id && <><button className="text-button" onClick={() => toggleRep(rep)}>{rep.active ? "Deactivate" : "Reactivate"}</button> <button className="text-button" style={{ color: "#c0392b" }} onClick={() => removeRep(rep)}>Remove</button></>}</td></tr>)}</tbody></table></div></section>}
 
         {selected && (tab === "leads" || tab === "follow") && <div className="drawer-backdrop" onClick={() => setSelected(null)}>
           <aside className="lead-drawer" onClick={e => e.stopPropagation()}>
             <div className="drawer-head"><div><p className="eyebrow">CARRIER PROFILE</p><h2>{selected.legal_name}</h2><p className="muted">USDOT {selected.usdot} · {selected.mc_number || "No MC number"}</p></div><button className="icon-button" onClick={() => setSelected(null)}>×</button></div>
             <div className="qualification-strip"><span className="live-dot"></span><b>{selected.source === "FMCSA Motus + Company Census" ? "FMCSA source-qualified" : selected.verification === "VERIFIED" ? "CRM verified" : selected.verification}</b><small>Contact details may still need independent verification.</small></div>
             <div className="drawer-section"><h3>Carrier information</h3><div className="detail-grid"><div><span>Owner / officer</span><b>{[selected.owner_name, selected.owner_name_2].filter(Boolean).join(" · ") || "—"}</b></div><div><span>Phone</span><b>{selected.phone || "—"}</b></div><div><span>Email</span><b>{selected.email || "—"}</b></div><div><span>Location</span><b>{[selected.city, selected.state].filter(Boolean).join(", ") || "—"}</b></div><div><span>Power units</span><b>{selected.power_units ?? "—"}</b></div><div><span>Drivers</span><b>{selected.drivers ?? "—"}</b></div><div><span>Trailers</span><b>{selected.trailers ?? "—"}</b></div><div><span>Authority</span><b>{selected.authority_status || "—"}</b></div><div><span>Insurance</span><b>{selected.insurance_on_file ? "On file" : "Not confirmed"}</b></div></div></div>
-            <div className="drawer-section"><h3>Pipeline</h3><div className="form-field"><label>Stage</label><select id="lead-stage" defaultValue={selected.stage}>{STAGES.map(x => <option key={x}>{x}</option>)}</select></div><div className="form-field"><label>Assigned to</label><select id="lead-assigned" defaultValue={selected.assigned_to || ""}><option value="">Unassigned</option>{reps.filter(r => r.active).map(r => <option key={r.id} value={r.id}>{r.full_name}</option>)}</select></div><div className="form-field"><label>Follow-up date</label><input id="lead-follow" type="date" defaultValue={dateInput(selected.follow_up_at)} /></div><div className="form-field"><label>Truck type (rep-confirmed)</label><select id="lead-equipment" defaultValue={selected.equipment_confirmed || ""}><option value="">Not confirmed</option>{EQUIPMENT.map(x => <option key={x}>{x}</option>)}</select><small className="muted">Inferred from public data: {selected.equipment_likely || "none"}</small></div><div className="form-field"><label>Hauling capacity</label><input id="lead-capacity" defaultValue={selected.hauling_capacity || ""} placeholder="e.g. 45,000 lb" /></div><button className="button primary full" disabled={busy} onClick={saveLead}>Save changes</button></div>
+            <div className="drawer-section"><h3>Log call result</h3><div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>{OUTCOMES.map(o => <button key={o.key} type="button" className="button small secondary" disabled={busy} onClick={() => logOutcome(o)}>{o.label}</button>)}</div></div>
+            <div className="drawer-section"><h3>Pipeline</h3><div className="form-field"><label>Stage</label><select id="lead-stage" key={selected.stage} defaultValue={selected.stage}>{STAGES.map(x => <option key={x}>{x}</option>)}</select></div><div className="form-field"><label>Assigned to</label><select id="lead-assigned" defaultValue={selected.assigned_to || ""}><option value="">Unassigned</option>{reps.filter(r => r.active).map(r => <option key={r.id} value={r.id}>{r.full_name}</option>)}</select></div><div className="form-field"><label>Follow-up date</label><input id="lead-follow" type="date" defaultValue={dateInput(selected.follow_up_at)} /></div><div className="form-field"><label>Truck type (rep-confirmed)</label><select id="lead-equipment" defaultValue={selected.equipment_confirmed || ""}><option value="">Not confirmed</option>{EQUIPMENT.map(x => <option key={x}>{x}</option>)}</select><small className="muted">Inferred from public data: {selected.equipment_likely || "none"}</small></div><div className="form-field"><label>Hauling capacity</label><input id="lead-capacity" defaultValue={selected.hauling_capacity || ""} placeholder="e.g. 45,000 lb" /></div><button className="button primary full" disabled={busy} onClick={saveLead}>Save changes</button></div>
             <div className="drawer-section"><div className="section-title"><h3>Call history</h3><span className="tag">{calls.length}</span></div>{calls.length ? calls.map(c => <div className="activity-row" key={c.id}><b>{c.status}</b><span>{c.direction} · {dateLabel(c.started_at)}</span></div>) : <p className="muted">No calls recorded yet.</p>}</div>
             <div className="drawer-section"><h3>Notes and activity</h3><div className="note-entry"><input value={note} onChange={e => setNote(e.target.value)} placeholder="Add a note…" /><button className="button secondary" disabled={busy || !note.trim()} onClick={addNote}>Add</button></div>{activity.map(item => <div className="activity-row" key={item.id}><b>{item.kind}</b><span>{item.detail || ""}</span><small>{item.reps?.full_name || "System"} · {dateLabel(item.created_at)}</small></div>)}</div>
             <div className="drawer-actions"><button className="button danger full" disabled={busy} onClick={addToDnc}>Add to Do Not Contact</button></div>
