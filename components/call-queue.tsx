@@ -244,4 +244,4 @@ export default function CallQueue({ me, isAdmin, company, address }: { me: { id:
       </section>
     </div>
   );
-}
+};
