@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 
 const supabase = createClient();
@@ -25,24 +25,6 @@ const OUTCOMES: Outcome[] = [
   { key: "reached_not_interested", label: "Not interested", stage: "Lost" }
 ];
 
-const DEFAULT_TEMPLATE = `Subject: Welcome aboard, {carrier}
-
-Hi {owner},
-
-Thanks for speaking with me today. I'm glad to have {carrier} on board.
-
-Here is what happens next:
-1. Send me your MC authority letter, W-9 and certificate of insurance.
-2. Tell me the lanes and rates you prefer and the days you want to run.
-3. I will start sending loads that fit your truck.
-
-You can reach me directly at any time.
-
-Best regards,
-{rep}
-{company}
-{address}`;
-
 function copy(text: string) {
   if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
   const el = document.createElement("textarea");
@@ -56,12 +38,8 @@ const prettyPhone = (p?: string | null) => {
   const d = (p || "").replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "");
   return d.length === 10 ? `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : (p || "");
 };
-const firstName = (n?: string | null) => {
-  const w = (n || "").trim().split(/\s+/)[0] || "";
-  return w ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : "";
-};
 
-export default function CallQueue({ me, isAdmin, company, address }: { me: { id: string; full_name: string }; isAdmin: boolean; company: string; address: string }) {
+export default function CallQueue({ me, onEmail }: { me: { id: string; full_name: string }; onEmail: (l: Q) => void }) {
   const [count, setCount] = useState(50);
   const [custom, setCustom] = useState("");
   const [state, setState] = useState("");
@@ -75,13 +53,6 @@ export default function CallQueue({ me, isAdmin, company, address }: { me: { id:
   const [copied, setCopied] = useState("");
   const [follow, setFollow] = useState(1);
   const [note, setNote] = useState("");
-  const [tpl, setTpl] = useState(DEFAULT_TEMPLATE);
-  const [editTpl, setEditTpl] = useState(false);
-
-  useEffect(() => {
-    try { const t = localStorage.getItem("cld_email_template"); if (t) setTpl(t); } catch { /* storage unavailable */ }
-  }, []);
-  function saveTpl(v: string) { setTpl(v); try { localStorage.setItem("cld_email_template", v); } catch { /* ignore */ } }
 
   const wanted = Math.min(500, Math.max(1, Number(custom) || count));
   const lead = queue[i];
@@ -104,21 +75,6 @@ export default function CallQueue({ me, isAdmin, company, address }: { me: { id:
     finally { setBusy(false); }
   }
 
-  const fill = (t: string, l: Q) => t
-    .replaceAll("{owner}", firstName(l.owner_name) || "there")
-    .replaceAll("{carrier}", l.legal_name)
-    .replaceAll("{rep}", me.full_name)
-    .replaceAll("{company}", company || "")
-    .replaceAll("{address}", address || "")
-    .replaceAll("{state}", l.state || "");
-  const email = useMemo(() => {
-    if (!lead) return { subject: "", body: "" };
-    const filled = fill(tpl, lead).trim();
-    const m = filled.match(/^Subject:\s*(.*)\n+/i);
-    return { subject: m ? m[1] : `Welcome aboard, ${lead.legal_name}`, body: m ? filled.slice(m[0].length) : filled };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tpl, lead, company, address, me.full_name]);
-
   function next() { setNote(""); setFollow(1); if (i + 1 < queue.length) setI(i + 1); else setMsg("Queue finished. Build another one."); }
 
   async function log(o: Outcome) {
@@ -135,7 +91,7 @@ export default function CallQueue({ me, isAdmin, company, address }: { me: { id:
       if (error) throw error;
       setDone(d => ({ ...d, [lead.id]: o.label }));
       if (o.key !== "onboarded" && o.key !== "reached_interested") next();
-      else setMsg(`${o.label}. Email below is ready. Press Next lead when done.`);
+      else setMsg(`${o.label}. Use "Email this carrier" to send the welcome email, then press Next lead.`);
     } catch (e) { setMsg(e instanceof Error ? e.message : "Could not save."); }
     finally { setBusy(false); }
   }
@@ -155,9 +111,6 @@ export default function CallQueue({ me, isAdmin, company, address }: { me: { id:
   async function doCopy(text: string, key: string) {
     try { await copy(text); setCopied(key); setTimeout(() => setCopied(""), 1600); } catch { setMsg("Copy failed. Select the text manually."); }
   }
-
-  const gmail = lead?.email ? `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(lead.email)}&su=${encodeURIComponent(email.subject)}&body=${encodeURIComponent(email.body)}` : "";
-  const mailto = lead?.email ? `mailto:${lead.email}?subject=${encodeURIComponent(email.subject)}&body=${encodeURIComponent(email.body)}` : "";
 
   if (!queue.length) {
     return (
@@ -187,7 +140,7 @@ export default function CallQueue({ me, isAdmin, company, address }: { me: { id:
 
   const finished = i >= queue.length - 1 && !!done[lead?.id];
   return (
-    <div className="seq-wrap">
+    <div className="seq-wrap single">
       <section className="panel seq-card">
         <div className="seq-top">
           <div><span className="tag">Lead {i + 1} of {queue.length}</span> <small className="muted">{Object.keys(done).length} done</small></div>
@@ -210,6 +163,7 @@ export default function CallQueue({ me, isAdmin, company, address }: { me: { id:
         <div className="seq-out">
           {OUTCOMES.map(o => <button key={o.key} disabled={busy} className={`button small ${o.tone === "good" ? "primary" : "secondary"}`} onClick={() => log(o)}>{o.label}</button>)}
           <button disabled={busy} className="button small danger" onClick={dnc}>Do not contact</button>
+          <button type="button" className="button small secondary" onClick={() => onEmail(lead)}>Email this carrier</button>
         </div>
         <div className="seq-row">
           <label className="muted">If call back, in
@@ -223,25 +177,6 @@ export default function CallQueue({ me, isAdmin, company, address }: { me: { id:
         </div>
         {finished && <p className="muted">That was the last carrier in this sequence.</p>}
       </section>
-
-      <section className="panel seq-card">
-        <div className="seq-top"><h3 style={{ margin: 0 }}>Welcome email</h3><button className="button small secondary" onClick={() => setEditTpl(v => !v)}>{editTpl ? "Hide template" : "Edit template"}</button></div>
-        <p className="muted">Filled in with this carrier's details. Nothing is sent until you press send in your own mail.</p>
-        {editTpl && <><textarea className="seq-tpl" value={tpl} onChange={e => saveTpl(e.target.value)} rows={12} />
-          <small className="muted">Placeholders: {"{owner} {carrier} {rep} {company} {address} {state}"}. Saved on this device. <button className="text-button" onClick={() => saveTpl(DEFAULT_TEMPLATE)}>Reset</button></small></>}
-        <div className="seq-mail">
-          <small className="muted">To: {lead.email || "no email on file"}</small>
-          <b>{email.subject}</b>
-          <pre>{email.body}</pre>
-        </div>
-        <div className="seq-out">
-          {lead.email
-            ? <><a className="button primary" target="_blank" rel="noreferrer" href={gmail}>Open in Gmail</a><a className="button secondary" href={mailto}>Open in mail app</a></>
-            : <span className="muted">Ask for their email on the call and add it on the lead page.</span>}
-          <button className="button secondary" onClick={() => doCopy(`${email.subject}\n\n${email.body}`, "mail")}>{copied === "mail" ? "Copied ✓" : "Copy email"}</button>
-        </div>
-        {(!company || !address) && <p className="muted">Tip: add your company name and address in Settings so they appear in the email signature.</p>}
-      </section>
     </div>
   );
-};
+}
